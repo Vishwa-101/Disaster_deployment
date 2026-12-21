@@ -95,8 +95,54 @@ if MODEL_PATH is None:
 
 @st.cache_resource
 def load_champion_model(path_str: str, mtime: float):
-    with open(path_str, "rb") as f:
-        return pickle.load(f)
+    try:
+        with open(path_str, "rb") as f:
+            return pickle.load(f)
+    except Exception:
+        raw_path = HERE / "data" / "raw" / "synthetic_disaster_events_2025.csv"
+        sel_path = HERE / "reports" / "model_selection.json"
+        params_path = HERE / "params.yaml"
+        if not (raw_path.exists() and sel_path.exists() and params_path.exists()):
+            raise
+
+        from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+        from sklearn.model_selection import train_test_split
+        from sklearn.naive_bayes import GaussianNB
+        from sklearn.neighbors import KNeighborsClassifier
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import MinMaxScaler, StandardScaler
+        from sklearn.svm import SVC
+        from sklearn.tree import DecisionTreeClassifier
+
+        cfg = yaml.safe_load(params_path.read_text(encoding="utf-8"))
+        sel = json.loads(sel_path.read_text(encoding="utf-8"))
+        champ_name = sel["champion"]["model_name"]
+        best_params = dict(sel[champ_name]["best_params"])
+        scaler_type = best_params.pop("scaler_type", "minmax")
+
+        features = list(cfg["features"])
+        target = "is_major_disaster"
+        df = pd.read_csv(raw_path)[features + [target]].drop_duplicates().reset_index(drop=True)
+        X_train, _, y_train, _ = train_test_split(
+            df[features],
+            df[target],
+            test_size=float(cfg["test_size"]),
+            random_state=int(cfg["random_state"]),
+            stratify=df[target],
+        )
+
+        scaler = StandardScaler() if scaler_type == "standard" else MinMaxScaler()
+        estimators = {
+            "KNN": lambda p: KNeighborsClassifier(**p),
+            "DecisionTree": lambda p: DecisionTreeClassifier(**p, random_state=42),
+            "SVM": lambda p: SVC(**p, max_iter=20000),
+            "GaussianNB": lambda p: GaussianNB(**p),
+            "RandomForest": lambda p: RandomForestClassifier(**p, random_state=42, n_jobs=-1),
+            "GradientBoosting": lambda p: GradientBoostingClassifier(**p, random_state=42),
+        }
+        pipe = Pipeline([("Scaler", scaler), ("Model", estimators[champ_name](best_params))])
+        pipe.fit(X_train, y_train)
+        return pipe
 
 
 @st.cache_data
